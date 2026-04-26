@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>タイマー</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Helvetica Neue', Arial, sans-serif;
+      background: #1a1a2e;
+      color: #eee;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+    }
+
+    .container {
+      text-align: center;
+      padding: 40px;
+      background: #16213e;
+      border-radius: 20px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+      width: 360px;
+    }
+
+    h1 {
+      font-size: 1.4rem;
+      margin-bottom: 32px;
+      color: #a8c0ff;
+      letter-spacing: 0.1em;
+    }
+
+    .display {
+      font-size: 5rem;
+      font-weight: 200;
+      letter-spacing: 0.05em;
+      margin-bottom: 16px;
+      font-variant-numeric: tabular-nums;
+      color: #fff;
+      transition: color 0.3s;
+    }
+
+    .display.warning { color: #ff9f43; }
+    .display.danger  { color: #ee5a24; }
+
+    .input-row {
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 32px;
+    }
+
+    .input-group {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .input-group label {
+      font-size: 0.7rem;
+      color: #888;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+    }
+
+    .input-group input {
+      width: 72px;
+      padding: 8px 4px;
+      font-size: 1.4rem;
+      text-align: center;
+      background: #0f3460;
+      border: 1px solid #334;
+      border-radius: 8px;
+      color: #fff;
+      outline: none;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .input-group input:focus { border-color: #a8c0ff; }
+
+    .buttons {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+    }
+
+    button {
+      padding: 12px 28px;
+      font-size: 1rem;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: transform 0.1s, opacity 0.2s;
+      font-weight: 600;
+    }
+
+    button:active { transform: scale(0.96); }
+
+    #startBtn  { background: #4CAF50; color: #fff; }
+    #pauseBtn  { background: #ff9f43; color: #fff; display: none; }
+    #resetBtn  { background: #334; color: #aaa; }
+
+    #startBtn:hover  { opacity: 0.88; }
+    #pauseBtn:hover  { opacity: 0.88; }
+    #resetBtn:hover  { opacity: 0.88; }
+
+    .status {
+      margin-top: 20px;
+      font-size: 0.85rem;
+      color: #666;
+      min-height: 1.2em;
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h1>タイマー</h1>
+
+  <div class="display" id="display">00:00</div>
+
+  <div class="input-row">
+    <div class="input-group">
+      <label>時間</label>
+      <input type="number" id="inputH" min="0" max="23" value="0" placeholder="0">
+    </div>
+    <div class="input-group">
+      <label>分</label>
+      <input type="number" id="inputM" min="0" max="59" value="5" placeholder="0">
+    </div>
+    <div class="input-group">
+      <label>秒</label>
+      <input type="number" id="inputS" min="0" max="59" value="0" placeholder="0">
+    </div>
+  </div>
+
+  <div class="buttons">
+    <button id="startBtn" onclick="start()">スタート</button>
+    <button id="pauseBtn" onclick="pause()">一時停止</button>
+    <button id="resetBtn" onclick="reset()">リセット</button>
+  </div>
+
+  <div class="status" id="status"></div>
+</div>
+
+<script>
+  let remaining = 0;
+  let total = 0;
+  let interval = null;
+  let running = false;
+
+  const display  = document.getElementById('display');
+  const status   = document.getElementById('status');
+  const startBtn = document.getElementById('startBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+
+  function getInput() {
+    const h = parseInt(document.getElementById('inputH').value) || 0;
+    const m = parseInt(document.getElementById('inputM').value) || 0;
+    const s = parseInt(document.getElementById('inputS').value) || 0;
+    return h * 3600 + m * 60 + s;
+  }
+
+  function format(sec) {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (h > 0) {
+      return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+    }
+    return `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+  }
+
+  function updateDisplay() {
+    display.textContent = format(remaining);
+    const ratio = total > 0 ? remaining / total : 1;
+    display.className = 'display' + (ratio <= 0.1 ? ' danger' : ratio <= 0.25 ? ' warning' : '');
+  }
+
+  function start() {
+    if (!running) {
+      if (remaining === 0) {
+        remaining = getInput();
+        total = remaining;
+      }
+      if (remaining === 0) { status.textContent = '時間を設定してください'; return; }
+      running = true;
+      status.textContent = '';
+      startBtn.style.display = 'none';
+      pauseBtn.style.display = 'inline-block';
+
+      interval = setInterval(() => {
+        remaining--;
+        updateDisplay();
+        if (remaining <= 0) {
+          clearInterval(interval);
+          running = false;
+          startBtn.style.display = 'inline-block';
+          pauseBtn.style.display = 'none';
+          status.textContent = '⏰ 時間になりました！';
+          notify();
+        }
+      }, 1000);
+    }
+  }
+
+  function pause() {
+    if (running) {
+      clearInterval(interval);
+      running = false;
+      startBtn.style.display = 'inline-block';
+      startBtn.textContent = '再開';
+      pauseBtn.style.display = 'none';
+      status.textContent = '一時停止中';
+    }
+  }
+
+  function reset() {
+    clearInterval(interval);
+    running = false;
+    remaining = 0;
+    total = 0;
+    startBtn.style.display = 'inline-block';
+    startBtn.textContent = 'スタート';
+    pauseBtn.style.display = 'none';
+    status.textContent = '';
+    display.className = 'display';
+    display.textContent = '00:00';
+  }
+
+  function notify() {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification('タイマー終了', { body: '設定した時間になりました！' });
+    }
+    try {
+      const ctx = new AudioContext();
+      [0, 0.3, 0.6].forEach(t => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.4, ctx.currentTime + t);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.25);
+        osc.start(ctx.currentTime + t);
+        osc.stop(ctx.currentTime + t + 0.3);
+      });
+    } catch(e) {}
+  }
+
+  if ('Notification' in window) Notification.requestPermission();
+
+  updateDisplay();
+</script>
+</body>
+</html>

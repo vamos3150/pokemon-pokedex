@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaskFlow</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    [draggable] { cursor: grab; }
+    [draggable]:active { cursor: grabbing; }
+    .drag-over { outline: 2px dashed #6366f1; background: #eef2ff; }
+    .task-card-dragging { opacity: 0.4; }
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 2px; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-800 h-screen flex flex-col">
+<div id="root"></div>
+
+<script type="text/babel">
+const API = 'http://localhost:8000';
+
+// ─── API helpers ──────────────────────────────────────────────────────
+async function api(path, options = {}) {
+  const res = await fetch(API + path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  if (res.status === 204) return null;
+  if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Error'); }
+  return res.json();
+}
+
+// ─── Constants ───────────────────────────────────────────────────────
+const STATUSES = ['Todo', 'In Progress', 'Blocked', 'Done'];
+const PRIORITIES = ['High', 'Medium', 'Low'];
+
+const STATUS_COLOR = {
+  'Todo':        'bg-gray-100 text-gray-600',
+  'In Progress': 'bg-blue-100 text-blue-700',
+  'Blocked':     'bg-red-100 text-red-700',
+  'Done':        'bg-green-100 text-green-700',
+};
+const STATUS_BORDER = {
+  'Todo':        'border-gray-300',
+  'In Progress': 'border-blue-400',
+  'Blocked':     'border-red-400',
+  'Done':        'border-green-400',
+};
+const PRIORITY_COLOR = {
+  'High':   'bg-red-100 text-red-700',
+  'Medium': 'bg-yellow-100 text-yellow-700',
+  'Low':    'bg-green-100 text-green-600',
+};
+const PRIORITY_DOT = { High: 'bg-red-500', Medium: 'bg-yellow-400', Low: 'bg-green-400' };
+
+// ─── Utility components ───────────────────────────────────────────────
+function Badge({ cls, text }) {
+  return <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${cls}`}>{text}</span>;
+}
+
+function Modal({ title, onClose, children, wide }) {
+  React.useEffect(() => {
+    const h = e => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, []);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div
+        className={`bg-white rounded-xl shadow-2xl w-full ${wide ? 'max-w-2xl' : 'max-w-lg'} max-h-[90vh] flex flex-col`}
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-6 py-4 border-b">
+          <h2 className="font-semibold text-lg">{title}</h2>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-2xl leading-none">&times;</button>
+        </div>
+        <div className="overflow-y-auto flex-1">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function Confirm({ message, onOk, onCancel }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+        <p className="mb-4 text-gray-700">{message}</p>
+        <div className="flex gap-3 justify-end">
+          <button onClick={onCancel} className="px-4 py-2 rounded-lg border text-sm hover:bg-gray-50">キャンセル</button>
+          <button onClick={onOk} className="px-4 py-2 rounded-lg bg-red-500 text-white text-sm hover:bg-red-600">削除</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function fmtDate(d) {
+  if (!d) return '—';
+  return new Date(d).toLocaleDateString('ja-JP', { month: 'short', day: 'numeric' });
+}
+function isOverdue(d, status) {
+  if (!d || status === 'Done') return false;
+  return new Date(d) < new Date();
+}
+
+// ─── TaskForm (create / edit) ─────────────────────────────────────────
+function TaskForm({ task, projects, onSave, onClose }) {
+  const [form, setForm] = React.useState({
+    project_id: task?.project_id ?? (projects[0]?.id ?? ''),
+    title: task?.title ?? '',
+    description: task?.description ?? '',
+    status: task?.status ?? 'Todo',
+    priority: task?.priority ?? 'Medium',
+    assignee: task?.assignee ?? '',
+    due_date: task?.due_date ? task.due_date.slice(0, 10) : '',
+  });
+  const [saving, setSaving] = React.useState(false);
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  async function submit(e) {
+    e.preventDefault();
+    if (!form.title.trim()) return;
+    setSaving(true);
+    const body = { ...form, project_id: Number(form.project_id), due_date: form.due_date || null };
+    try {
+      if (task) {
+        await api(`/tasks/${task.id}`, { method: 'PUT', body });
+      } else {
+        await api('/tasks', { method: 'POST', body });
+      }
+      onSave();
+    } finally { setSaving(false); }
+  }
+
+  const inp = "w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300";
+  return (
+    <Modal title={task ? 'タスクを編集' : '新しいタスク'} onClose={onClose}>
+      <form onSubmit={submit} className="p-6 space-y-4">
+        <div>
+          <label className="text-xs font-medium text-gray-500 mb-1 block">プロジェクト</label>
+          <select className={inp} value={form.project_id} onChange={e => set('project_id', e.target.value)}>
+            {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="text-xs font-medium text-gray-500 mb-1 block">タイトル *</label>
+          <input className={inp} value={form.title} onChange={e => set('title', e.target.value)} required placeholder="タスクのタイトル" />
+        </div>
+        <div>
+          <label className="text-xs font-medium text-gray-500 mb-1 block">説明</label>
+          <textarea className={inp} rows={3} value={form.description} onChange={e => set('description', e.target.value)} placeholder="詳細説明（任意）" />
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="text-xs font-medium text-gray-500 mb-1 block">ステータス</label>
+            <select className={inp} value={form.status} onChange={e => set('status', e.target.value)}>
+              {STATUSES.map(s => <option key={s}>{s}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-medium text-gray-500 mb-1 block">優先度</label>
+            <select className={inp} value={form.priority} onChange={e => set('priority', e.target.value)}>
+              {PRIORITIES.map(p => <option key={p}>{p}</option>)}
+            </select>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="text-xs font-medium text-gray-500 mb-1 block">担当者</label>
+            <input className={inp} value={form.assignee} onChange={e => set('assignee', e.target.value)} placeholder="担当者名" />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-gray-500 mb-1 block">期限</label>
+            <input type="date" className={inp} value={form.due_date} onChange={e => set('due_date', e.target.value)} />
+          </div>
+        </div>
+        <div className="flex justify-end gap-3 pt-2">
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border text-sm hover:bg-gray-50">キャンセル</button>
+          <button type="submit" disabled={saving} className="px-5 py-2 rounded-lg bg-indigo-600 text-white text-sm hover:bg-indigo-700 disabled:opacity-50">
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ─── TaskDetail ───────────────────────────────────────────────────────
+function TaskDetail({ taskId, projects, onClose, onEdit, onDeleted }) {
+  const [task, setTask] = React.useState(null);
+  const [newSubtask, setNewSubtask] = React.useState('');
+  const [comment, setComment] = React.useState('');
+  const [confirm, setConfirm] = React.useState(null);
+
+  const load = React.useCallback(() => api(`/tasks/${taskId}`).then(setTask), [taskId]);
+  React.useEffect(() => { load(); }, [load]);
+
+  async function addSubtask() {
+    if (!newSubtask.trim()) return;
+    await api(`/tasks/${taskId}/subtasks`, { method: 'POST', body: { title: newSubtask } });
+    setNewSubtask('');
+    load();
+  }
+  async function toggleSubtask(s) {
+    await api(`/subtasks/${s.id}`, { method: 'PUT', body: { status: s.status === 'Done' ? 'Todo' : 'Done' } });
+    load();
+  }
+  async function deleteSubtask(id) {
+    await api(`/subtasks/${id}`, { method: 'DELETE' });
+    load();
+  }
+  async function addComment() {
+    if (!comment.trim()) return;
+    await api(`/tasks/${taskId}/comments`, { method: 'POST', body: { content: comment } });
+    setComment('');
+    load();
+  }
+  async function deleteComment(id) {
+    await api(`/comments/${id}`, { method: 'DELETE' });
+    load();
+  }
+  async function deleteTask() {
+    await api(`/tasks/${taskId}`, { method: 'DELETE' });
+    onDeleted();
+  }
+
+  if (!task) return (
+    <Modal title="タスク詳細" onClose={onClose} wide>
+      <div className="p-6 text-center text-gray-400">読み込み中…</div>
+    </Modal>
+  );
+
+  const project = projects.find(p => p.id === task.project_id);
+  const doneCount = task.subtasks.filter(s => s.status === 'Done').length;
+
+  return (
+    <Modal title="" onClose={onClose} wide>
+      {confirm && <Confirm message="このタスクを削除しますか？" onOk={deleteTask} onCancel={() => setConfirm(null)} />}
+      <div className="p-6 space-y-5">
+        {/* Header */}
+        <div>
+          <div className="flex items-start gap-3 mb-2">
+            <div className="flex-1">
+              <p className="text-xs text-gray-400 mb-1">{project?.name}</p>
+              <h2 className="text-xl font-bold text-gray-900">{task.title}</h2>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <button onClick={onEdit} className="px-3 py-1.5 text-xs rounded-lg border hover:bg-gray-50">編集</button>
+              <button onClick={() => setConfirm(true)} className="px-3 py-1.5 text-xs rounded-lg border border-red-200 text-red-500 hover:bg-red-50">削除</button>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Badge cls={STATUS_COLOR[task.status]} text={task.status} />
+            <Badge cls={PRIORITY_COLOR[task.priority]} text={task.priority} />
+            {task.assignee && <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full">👤 {task.assignee}</span>}
+            {task.due_date && (
+              <span className={`text-xs px-2 py-0.5 rounded-full ${isOverdue(task.due_date, task.status) ? 'bg-red-100 text-red-600' : 'bg-gray-100 text-gray-600'}`}>
+                📅 {fmtDate(task.due_date)}{isOverdue(task.due_date, task.status) ? ' 期限超過' : ''}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Description */}
+        {task.description && (
+          <div className="bg-gray-50 rounded-lg p-4 text-sm text-gray-700 whitespace-pre-wrap">{task.description}</div>
+        )}
+
+        {/* Subtasks */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="font-semibold text-sm text-gray-700">
+              サブタスク {task.subtasks.length > 0 && <span className="text-gray-400 font-normal">({doneCount}/{task.subtasks.length})</span>}
+            </h3>
+          </div>
+          {task.subtasks.length > 0 && (
+            <div className="mb-3 space-y-1.5">
+              {task.subtasks.map(s => (
+                <div key={s.id} className="flex items-center gap-2 group">
+                  <input type="checkbox" checked={s.status === 'Done'} onChange={() => toggleSubtask(s)} className="rounded" />
+                  <span className={`flex-1 text-sm ${s.status === 'Done' ? 'line-through text-gray-400' : ''}`}>{s.title}</span>
+                  <button onClick={() => deleteSubtask(s.id)} className="opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-600 text-xs">×</button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <input
+              className="flex-1 border rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200"
+              value={newSubtask} onChange={e => setNewSubtask(e.target.value)}
+              onKeyDown={e => e.key === 'Enter' && addSubtask()}
+              placeholder="サブタスクを追加… (Enter)"
+            />
+            <button onClick={addSubtask} className="px-3 py-1.5 bg-indigo-50 text-indigo-600 rounded-lg text-sm hover:bg-indigo-100">追加</button>
+          </div>
+        </div>
+
+        {/* Comments */}
+        <div>
+          <h3 className="font-semibold text-sm text-gray-700 mb-2">コメント {task.comments.length > 0 && <span className="text-gray-400 font-normal">({task.comments.length})</span>}</h3>
+          {task.comments.length > 0 && (
+            <div className="space-y-2 mb-3">
+              {task.comments.map(c => (
+                <div key={c.id} className="bg-gray-50 rounded-lg p-3 group">
+                  <div className="flex justify-between items-start gap-2">
+                    <p className="text-sm text-gray-700 flex-1 whitespace-pre-wrap">{c.content}</p>
+                    <button onClick={() => deleteComment(c.id)} className="opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-600 text-xs shrink-0">×</button>
+                  </div>
+                  <p className="text-xs text-gray-400 mt-1">{new Date(c.created_at).toLocaleString('ja-JP')}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <textarea
+              className="flex-1 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200 resize-none"
+              rows={2} value={comment} onChange={e => setComment(e.target.value)}
+              placeholder="コメントを入力…"
+            />
+            <button onClick={addComment} className="px-3 py-2 bg-indigo-50 text-indigo-600 rounded-lg text-sm hover:bg-indigo-100 self-end">投稿</button>
+          </div>
+        </div>
+
+        <div className="text-xs text-gray-400 pt-2 border-t flex gap-4">
+          <span>作成: {new Date(task.created_at).toLocaleString('ja-JP')}</span>
+          <span>更新: {new Date(task.updated_at).toLocaleString('ja-JP')}</span>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ─── Dashboard ────────────────────────────────────────────────────────
+function Dashboard({ projects, activeProjectId }) {
+  const [data, setData] = React.useState(null);
+  React.useEffect(() => {
+    const q = activeProjectId ? `?project_id=${activeProjectId}` : '';
+    api(`/dashboard${q}`).then(setData);
+  }, [activeProjectId]);
+
+  if (!data) return <div className="p-8 text-center text-gray-400">読み込み中…</div>;
+
+  const statCards = [
+    { label: '総タスク数', value: data.total, color: 'text-indigo-600', bg: 'bg-indigo-50' },
+    { label: '完了率', value: `${data.completion_rate}%`, color: 'text-green-600', bg: 'bg-green-50' },
+    { label: '期限超過', value: data.overdue, color: 'text-red-600', bg: 'bg-red-50' },
+    { label: '進行中', value: data.by_status['In Progress'] || 0, color: 'text-blue-600', bg: 'bg-blue-50' },
+  ];
+
+  const maxAssignee = Math.max(1, ...Object.values(data.by_assignee));
+
+  return (
+    <div className="p-6 space-y-6">
+      <h2 className="text-lg font-bold text-gray-800">ダッシュボード</h2>
+
+      {/* Stat cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {statCards.map(c => (
+          <div key={c.label} className={`${c.bg} rounded-xl p-4`}>
+            <p className="text-xs text-gray-500 mb-1">{c.label}</p>
+            <p className={`text-2xl font-bold ${c.color}`}>{c.value}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* Status breakdown */}
+      <div className="bg-white rounded-xl border p-4">
+        <h3 className="text-sm font-semibold text-gray-700 mb-3">ステータス別</h3>
+        <div className="space-y-2">
+          {STATUSES.map(s => {
+            const count = data.by_status[s] || 0;
+            const pct = data.total ? Math.round(count / data.total * 100) : 0;
+            return (
+              <div key={s} className="flex items-center gap-3">
+                <span className="w-20 text-xs text-gray-600">{s}</span>
+                <div className="flex-1 bg-gray-100 rounded-full h-2">
+                  <div className={`h-2 rounded-full ${s === 'Done' ? 'bg-green-400' : s === 'In Progress' ? 'bg-blue-400' : s === 'Blocked' ? 'bg-red-400' : 'bg-gray-400'}`}
+                       style={{ width: `${pct}%` }} />
+                </div>
+                <span className="text-xs text-gray-500 w-8 text-right">{count}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Assignee breakdown */}
+      {Object.keys(data.by_assignee).length > 0 && (
+        <div className="bg-white rounded-xl border p-4">
+          <h3 className="text-sm font-semibold text-gray-700 mb-3">担当者別</h3>
+          <div className="space-y-2">
+            {Object.entries(data.by_assignee).sort((a, b) => b[1] - a[1]).map(([name, count]) => (
+              <div key={name} className="flex items-center gap-3">
+                <span className="w-24 text-xs text-gray-600 truncate">{name}</span>
+                <div className="flex-1 bg-gray-100 rounded-full h-2">
+                  <div className="h-2 rounded-full bg-purple-400" style={{ width: `${count / maxAssignee * 100}%` }} />
+                </div>
+                <span className="text-xs text-gray-500 w-8 text-right">{count}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── TaskListView ─────────────────────────────────────────────────────
+function TaskListView({ tasks, onSelect, onNew }) {
+  return (
+    <div className="p-6">
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="text-lg font-bold text-gray-800">タスク一覧 <span className="text-sm font-normal text-gray-400">{tasks.length}件</span></h2>
+        <button onClick={onNew} className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm hover:bg-indigo-700">+ タスクを追加</button>
+      </div>
+      {tasks.length === 0 ? (
+        <div className="text-center py-16 text-gray-400">
+          <p className="text-4xl mb-3">📋</p>
+          <p>タスクがありません</p>
+          <button onClick={onNew} className="mt-4 px-4 py-2 bg-indigo-50 text-indigo-600 rounded-lg text-sm hover:bg-indigo-100">最初のタスクを追加</button>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl border overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 border-b">
+              <tr>
+                <th className="text-left px-4 py-3 font-medium text-gray-500">タイトル</th>
+                <th className="text-left px-4 py-3 font-medium text-gray-500 hidden sm:table-cell">ステータス</th>
+                <th className="text-left px-4 py-3 font-medium text-gray-500 hidden md:table-cell">優先度</th>
+                <th className="text-left px-4 py-3 font-medium text-gray-500 hidden md:table-cell">担当者</th>
+                <th className="text-left px-4 py-3 font-medium text-gray-500 hidden lg:table-cell">期限</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {tasks.map(t => (
+                <tr key={t.id} onClick={() => onSelect(t.id)}
+                    className="hover:bg-gray-50 cursor-pointer transition-colors">
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${PRIORITY_DOT[t.priority]}`} />
+                      <span className={`font-medium ${t.status === 'Done' ? 'text-gray-400 line-through' : ''}`}>{t.title}</span>
+                      {t.subtask_count > 0 && <span className="text-xs text-gray-400">({t.subtask_count})</span>}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 hidden sm:table-cell">
+                    <Badge cls={STATUS_COLOR[t.status]} text={t.status} />
+                  </td>
+                  <td className="px-4 py-3 hidden md:table-cell">
+                    <Badge cls={PRIORITY_COLOR[t.priority]} text={t.priority} />
+                  </td>
+                  <td className="px-4 py-3 hidden md:table-cell text-gray-600">{t.assignee || '—'}</td>
+                  <td className={`px-4 py-3 hidden lg:table-cell text-xs ${isOverdue(t.due_date, t.status) ? 'text-red-500 font-medium' : 'text-gray-500'}`}>
+                    {fmtDate(t.due_date)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── KanbanBoard ──────────────────────────────────────────────────────
+function KanbanCard({ task, onSelect }) {
+  return (
+    <div
+      draggable
+      onDragStart={e => e.dataTransfer.setData('taskId', String(task.id))}
+      onClick={() => onSelect(task.id)}
+      className={`bg-white border-l-4 ${STATUS_BORDER[task.status]} rounded-lg shadow-sm p-3 cursor-pointer hover:shadow-md transition-shadow`}
+    >
+      <div className="flex items-start justify-between gap-2 mb-2">
+        <p className={`text-sm font-medium leading-tight flex-1 ${task.status === 'Done' ? 'line-through text-gray-400' : ''}`}>{task.title}</p>
+        <span className={`w-2 h-2 rounded-full shrink-0 mt-1 ${PRIORITY_DOT[task.priority]}`} />
+      </div>
+      <div className="flex flex-wrap gap-1 items-center">
+        {task.assignee && <span className="text-xs text-purple-600 bg-purple-50 px-1.5 py-0.5 rounded">{task.assignee}</span>}
+        {task.due_date && (
+          <span className={`text-xs px-1.5 py-0.5 rounded ${isOverdue(task.due_date, task.status) ? 'bg-red-50 text-red-500' : 'bg-gray-50 text-gray-500'}`}>
+            {fmtDate(task.due_date)}
+          </span>
+        )}
+        {task.subtask_count > 0 && <span className="text-xs text-gray-400 ml-auto">📋 {task.subtask_count}</span>}
+      </div>
+    </div>
+  );
+}
+
+function KanbanColumn({ status, tasks, onSelect, onDrop, onNew }) {
+  const [over, setOver] = React.useState(false);
+  return (
+    <div className="flex flex-col min-w-[220px] flex-1 max-w-xs">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <Badge cls={STATUS_COLOR[status]} text={status} />
+          <span className="text-xs text-gray-400">{tasks.length}</span>
+        </div>
+        <button onClick={() => onNew(status)} className="text-gray-400 hover:text-indigo-600 text-xl leading-none">+</button>
+      </div>
+      <div
+        className={`flex-1 min-h-[100px] rounded-xl p-2 space-y-2 transition-colors ${over ? 'drag-over' : 'bg-gray-100/60'}`}
+        onDragOver={e => { e.preventDefault(); setOver(true); }}
+        onDragLeave={() => setOver(false)}
+        onDrop={e => { e.preventDefault(); setOver(false); onDrop(e.dataTransfer.getData('taskId'), status); }}
+      >
+        {tasks.map(t => <KanbanCard key={t.id} task={t} onSelect={onSelect} />)}
+      </div>
+    </div>
+  );
+}
+
+function KanbanBoard({ tasks, onSelect, onStatusChange, onNew }) {
+  return (
+    <div className="p-6 h-full overflow-auto">
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="text-lg font-bold text-gray-800">カンバンボード</h2>
+        <button onClick={() => onNew(null)} className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm hover:bg-indigo-700">+ タスクを追加</button>
+      </div>
+      <div className="flex gap-4 pb-4" style={{ minHeight: '60vh' }}>
+        {STATUSES.map(s => (
+          <KanbanColumn
+            key={s} status={s}
+            tasks={tasks.filter(t => t.status === s)}
+            onSelect={onSelect}
+            onDrop={(taskId, newStatus) => onStatusChange(Number(taskId), newStatus)}
+            onNew={(st) => onNew(st)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── FilterBar ────────────────────────────────────────────────────────
+function FilterBar({ filters, onChange, assignees }) {
+  const inp = "border rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200 bg-white";
+  return (
+    <div className="flex flex-wrap gap-2 px-6 py-3 bg-white border-b">
+      <input className={`${inp} w-40`} placeholder="🔍 検索…" value={filters.q} onChange={e => onChange({ ...filters, q: e.target.value })} />
+      <select className={inp} value={filters.status} onChange={e => onChange({ ...filters, status: e.target.value })}>
+        <option value="">全ステータス</option>
+        {STATUSES.map(s => <option key={s}>{s}</option>)}
+      </select>
+      <select className={inp} value={filters.priority} onChange={e => onChange({ ...filters, priority: e.target.value })}>
+        <option value="">全優先度</option>
+        {PRIORITIES.map(p => <option key={p}>{p}</option>)}
+      </select>
+      <select className={inp} value={filters.assignee} onChange={e => onChange({ ...filters, assignee: e.target.value })}>
+        <option value="">全担当者</option>
+        {assignees.map(a => <option key={a}>{a}</option>)}
+      </select>
+      {(filters.q || filters.status || filters.priority || filters.assignee) && (
+        <button onClick={() => onChange({ q: '', status: '', priority: '', assignee: '' })}
+                className="text-xs text-gray-400 hover:text-gray-600 px-2">✕ クリア</button>
+      )}
+    </div>
+  );
+}
+
+// ─── Sidebar ──────────────────────────────────────────────────────────
+function Sidebar({ projects, activeProjectId, onSelect, onAdd, onDelete, view, onView }) {
+  const [newName, setNewName] = React.useState('');
+  const [adding, setAdding] = React.useState(false);
+
+  async function addProject() {
+    if (!newName.trim()) return;
+    await api('/projects', { method: 'POST', body: { name: newName } });
+    setNewName(''); setAdding(false); onAdd();
+  }
+
+  const navItems = [
+    { id: 'dashboard', label: 'ダッシュボード', icon: '📊' },
+    { id: 'list', label: 'リスト', icon: '☰' },
+    { id: 'kanban', label: 'カンバン', icon: '⬜' },
+  ];
+
+  return (
+    <div className="w-56 shrink-0 bg-white border-r flex flex-col h-full">
+      <div className="px-4 py-4 border-b">
+        <h1 className="text-base font-bold text-indigo-600">TaskFlow</h1>
+      </div>
+
+      {/* Views */}
+      <div className="px-3 pt-3 space-y-0.5">
+        {navItems.map(n => (
+          <button key={n.id} onClick={() => onView(n.id)}
+                  className={`w-full text-left px-3 py-2 rounded-lg text-sm flex items-center gap-2 transition-colors ${view === n.id ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-gray-600 hover:bg-gray-50'}`}>
+            <span>{n.icon}</span>{n.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="px-4 mt-4 mb-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-gray-400 uppercase tracking-wide">プロジェクト</span>
+          <button onClick={() => setAdding(v => !v)} className="text-gray-400 hover:text-indigo-600 text-lg leading-none">+</button>
+        </div>
+      </div>
+
+      {adding && (
+        <div className="px-3 mb-2">
+          <input
+            className="w-full border rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200"
+            value={newName} onChange={e => setNewName(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' ? addProject() : e.key === 'Escape' && setAdding(false)}
+            placeholder="プロジェクト名 (Enter)"
+            autoFocus
+          />
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-3 pb-4 space-y-0.5">
+        <button
+          onClick={() => onSelect(null)}
+          className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${!activeProjectId ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-gray-600 hover:bg-gray-50'}`}
+        >
+          全プロジェクト
+        </button>
+        {projects.map(p => (
+          <div key={p.id} className="group flex items-center">
+            <button
+              onClick={() => onSelect(p.id)}
+              className={`flex-1 text-left px-3 py-2 rounded-lg text-sm transition-colors truncate ${activeProjectId === p.id ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-gray-600 hover:bg-gray-50'}`}
+            >
+              <span className="truncate">{p.name}</span>
+              <span className="text-xs text-gray-400 ml-1">{p.task_count}</span>
+            </button>
+            <button
+              onClick={() => onDelete(p.id)}
+              className="opacity-0 group-hover:opacity-100 text-gray-300 hover:text-red-400 px-1 text-sm shrink-0"
+              title="削除"
+            >×</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── App ──────────────────────────────────────────────────────────────
+function App() {
+  const [projects, setProjects] = React.useState([]);
+  const [tasks, setTasks] = React.useState([]);
+  const [activeProjectId, setActiveProjectId] = React.useState(null);
+  const [view, setView] = React.useState('dashboard');
+  const [filters, setFilters] = React.useState({ q: '', status: '', priority: '', assignee: '' });
+  const [modal, setModal] = React.useState(null); // null | { type, ...data }
+  const [confirmDelete, setConfirmDelete] = React.useState(null); // project id
+
+  const loadProjects = React.useCallback(() => api('/projects').then(setProjects), []);
+  const loadTasks = React.useCallback(() => {
+    const params = new URLSearchParams();
+    if (activeProjectId) params.set('project_id', activeProjectId);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.priority) params.set('priority', filters.priority);
+    if (filters.assignee) params.set('assignee', filters.assignee);
+    if (filters.q) params.set('q', filters.q);
+    return api(`/tasks?${params}`).then(setTasks);
+  }, [activeProjectId, filters]);
+
+  React.useEffect(() => { loadProjects(); }, [loadProjects]);
+  React.useEffect(() => { loadTasks(); }, [loadTasks]);
+
+  async function handleStatusChange(taskId, newStatus) {
+    await api(`/tasks/${taskId}`, { method: 'PUT', body: { status: newStatus } });
+    loadTasks();
+  }
+
+  async function deleteProject(id) {
+    await api(`/projects/${id}`, { method: 'DELETE' });
+    if (activeProjectId === id) setActiveProjectId(null);
+    loadProjects(); loadTasks();
+    setConfirmDelete(null);
+  }
+
+  function openNew(defaultStatus) {
+    setModal({ type: 'form', task: defaultStatus ? { status: defaultStatus } : null });
+  }
+
+  const assignees = [...new Set(tasks.map(t => t.assignee).filter(Boolean))];
+
+  return (
+    <div className="flex h-screen overflow-hidden">
+      {confirmDelete && (
+        <Confirm
+          message="このプロジェクトと全タスクを削除しますか？"
+          onOk={() => deleteProject(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+
+      <Sidebar
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onSelect={setActiveProjectId}
+        onAdd={() => { loadProjects(); loadTasks(); }}
+        onDelete={id => setConfirmDelete(id)}
+        view={view}
+        onView={setView}
+      />
+
+      <div className="flex-1 flex flex-col overflow-hidden">
+        {view !== 'dashboard' && (
+          <FilterBar filters={filters} onChange={setFilters} assignees={assignees} />
+        )}
+
+        <div className="flex-1 overflow-y-auto">
+          {view === 'dashboard' && (
+            <Dashboard projects={projects} activeProjectId={activeProjectId} />
+          )}
+          {view === 'list' && (
+            <TaskListView tasks={tasks} onSelect={id => setModal({ type: 'detail', taskId: id })} onNew={() => openNew(null)} />
+          )}
+          {view === 'kanban' && (
+            <KanbanBoard
+              tasks={tasks}
+              onSelect={id => setModal({ type: 'detail', taskId: id })}
+              onStatusChange={handleStatusChange}
+              onNew={openNew}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Modals */}
+      {modal?.type === 'form' && (
+        <TaskForm
+          task={modal.task?.id ? modal.task : (modal.task?.status ? { status: modal.task.status, project_id: activeProjectId } : null)}
+          projects={projects}
+          onSave={() => { setModal(null); loadTasks(); loadProjects(); }}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.type === 'detail' && (
+        <TaskDetail
+          taskId={modal.taskId}
+          projects={projects}
+          onClose={() => setModal(null)}
+          onEdit={() => {
+            const t = tasks.find(x => x.id === modal.taskId);
+            if (t) setModal({ type: 'form', task: t });
+          }}
+          onDeleted={() => { setModal(null); loadTasks(); loadProjects(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
